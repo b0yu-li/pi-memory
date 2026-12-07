@@ -20,6 +20,7 @@ import {
 	detectQmd,
 	ensureDirs,
 	extractDeduplicationKey,
+	extractStructuralAnchors,
 	forgetBlocks,
 	getMemoryInventory,
 	isMetaTurn,
@@ -412,10 +413,10 @@ describe("isMetaTurn and meta-turn retrieval gating", () => {
 	});
 
 	it("does not false-flag domain prompts containing continuation keywords", () => {
-		assert.equal(isMetaTurn("continue with shopify app migration"), false);
+		assert.equal(isMetaTurn("continue with database schema migration"), false);
 		assert.equal(isMetaTurn("What database did we choose for backend services?"), false);
-		assert.equal(isMetaTurn("how does querit integration work?"), false);
-		assert.equal(isMetaTurn("investigate why vibe shopify redirect failed"), false);
+		assert.equal(isMetaTurn("how does vector search indexing work?"), false);
+		assert.equal(isMetaTurn("investigate why oauth callback redirect failed"), false);
 	});
 
 	it("returns empty candidates on pure meta-turns or stopword-only prompts", () => {
@@ -436,6 +437,56 @@ describe("isMetaTurn and meta-turn retrieval gating", () => {
 		assert.ok(!candidates.some((c) => c === "doing performing"), "must not emit 'doing performing'");
 		// Must preserve domain topic
 		assert.ok(candidates.some((c) => c.includes("pi-memory") || c.includes("extension")), "must retain technical nouns");
+	});
+
+	it("strips clipboard/screenshot file paths and filters contraction fragments", () => {
+		assert.equal(
+			sanitizeSearchPrompt("/var/folders/r0/c6455_td5w33pg_srcjtdnxw0000gn/T/pi-clipboard-9e1b8ffd-fdc6-45aa.png"),
+			"",
+		);
+		assert.deepEqual(
+			deriveQueryCandidates(
+				sanitizeSearchPrompt("Now I see this: /var/folders/r0/c6455_td5w33pg_srcjtdnxw0000gn/T/pi-clipboard-9e1b8ffd.png"),
+			),
+			[],
+		);
+		assert.deepEqual(
+			deriveQueryCandidates(
+				sanitizeSearchPrompt("Cool now I am in! See this: /Users/alice/Downloads/Screenshot 2026-11-27 at 3.18.57 PM.png"),
+			),
+			[],
+		);
+		assert.deepEqual(
+			deriveQueryCandidates(sanitizeSearchPrompt("Wait, she is on the left, I am on the right")),
+			[],
+		);
+		const riskCands = deriveQueryCandidates(
+			sanitizeSearchPrompt("I mean I don't wanna risk Production Apple Account"),
+		);
+		assert.ok(!riskCands.includes("mean don"));
+		assert.ok(!riskCands.slice(1).some((c) => c.includes("wanna") || c.includes("mean") || c.includes("don")));
+		assert.ok(riskCands.some((c) => c.includes("production") || c.includes("apple")));
+	});
+
+	it("prioritizes structural technical anchors and filters conversational framing verbs", () => {
+		const prompt = "Next can we review how is my `pi-memory` extension is doing? And what about my `pi-lens` extensions?";
+		const anchors = extractStructuralAnchors(prompt);
+		assert.deepEqual(anchors, ["pi-memory", "pi-lens"]);
+
+		const cands = deriveQueryCandidates(prompt);
+		// Must NOT emit "review pi-memory" or "review pi"
+		assert.ok(!cands.some((c) => c.startsWith("review ")), `unexpected 'review' candidate in: ${JSON.stringify(cands)}`);
+		// Must prioritize "pi-memory" ahead of generic token pairs
+		const piMemIdx = cands.indexOf("pi-memory");
+		assert.ok(piMemIdx > 0 && piMemIdx <= 2, `expected 'pi-memory' near front of candidates, got index ${piMemIdx}: ${JSON.stringify(cands)}`);
+
+		const paretoCands = deriveQueryCandidates("Because I believe in Perato Principle, do you really believe C is our best shot");
+		assert.ok(!paretoCands.includes("because believe"), "must filter 'because believe'");
+		assert.ok(paretoCands.includes("perato principle"));
+
+		const occamCands = deriveQueryCandidates("Next topic, where do you think Occam's Razor and its eval should live?");
+		assert.ok(!occamCands.includes("topic occam"), "must filter 'topic occam'");
+		assert.ok(occamCands.includes("occam razor"));
 	});
 });
 
@@ -477,7 +528,7 @@ describe("autonomous compaction engine", () => {
 	it("extracts deduplication keys from markdown blocks", () => {
 		assert.equal(extractDeduplicationKey("#decision [[database-choice]] PostgreSQL"), "database-choice");
 		assert.equal(extractDeduplicationKey("#preference [[package-manager]] pnpm"), "package-manager");
-		assert.equal(extractDeduplicationKey("## Contact Details: Xiaoyu"), "contact details: xiaoyu");
+		assert.equal(extractDeduplicationKey("## Contact Details: Alex"), "contact details: alex");
 		assert.equal(extractDeduplicationKey("Regular plain text without tags or headers"), null);
 	});
 

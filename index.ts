@@ -1047,10 +1047,15 @@ export function isRetrieveEnabled(): boolean {
 }
 
 export function sanitizeSearchPrompt(prompt: string): string {
-	return prompt
+	const cleaned = prompt
 		.replace(/[\x00-\x1f\x7f]/g, " ")
-		.trim()
-		.slice(0, safeCutIndex(prompt, 200));
+		// Strip pasted macOS/Linux clipboard temp paths and local screenshot paths
+		.replace(/\/(?:var\/folders|tmp|private\/var\/folders)\/\S+/gi, " ")
+		.replace(/\/Users\/[^\s,]+\/Screenshot[^\n,]*?\.(?:png|jpe?g|gif|webp)\b/gi, " ")
+		.replace(/\/Users\/\S+\.(?:png|jpe?g|gif|webp)\b/gi, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return cleaned.slice(0, safeCutIndex(cleaned, 200));
 }
 
 const QUERY_STOPWORDS = new Set([
@@ -1060,23 +1065,30 @@ const QUERY_STOPWORDS = new Set([
 	"us", "them", "my", "mine", "your", "yours", "his", "her", "hers", "its", "our", "ours",
 	"their", "theirs", "what", "which", "who", "whom", "whose", "this", "that", "these", "those",
 	"some", "any", "all", "both", "each", "every", "other", "another", "such",
+	// Contraction fragments & informal auxiliaries
+	"don", "didn", "doesn", "won", "isn", "aren", "wasn", "weren", "haven", "hasn", "hadn",
+	"wouldn", "shouldn", "couldn", "mustn", "needn", "dont", "didnt", "doesnt", "wont", "cant",
+	"cannot", "isnt", "arent", "wasnt", "werent", "havent", "hasnt", "hadnt", "wouldnt", "shouldnt",
+	"couldnt", "wanna", "gonna", "gotta",
 	// Prepositions & conjunctions
 	"of", "in", "on", "at", "to", "for", "with", "from", "by", "as", "and", "or", "but", "if",
 	"then", "than", "so", "not", "no", "yes", "can", "could", "will", "would", "shall", "should",
 	"may", "might", "must", "about", "into", "over", "under", "after", "before", "between",
-	"during", "through", "against", "without", "within", "along", "across",
+	"during", "through", "against", "without", "within", "along", "across", "while", "since",
 	// Output formatting & instruction filler
-	"answer", "name", "only", "one", "short", "sentence", "reply", "use", "used", "using",
-	"tell", "give", "show", "find",
+	"answer", "name", "only", "one", "short", "sentence", "reply", "replied", "sent", "use", "used", "using",
+	"tell", "give", "show", "find", "words", "word",
 	// Conversational / meta inquiry verbs & discourse markers
 	"want", "wants", "wanted", "know", "knows", "knew", "known", "how", "why", "when", "where",
 	"question", "questions", "ask", "asked", "asking", "think", "thinks", "thought",
-	"please", "like", "just", "also", "let", "lets", "see", "look", "get", "got", "getting",
+	"please", "like", "just", "also", "let", "lets", "see", "saw", "seen", "look", "get", "got", "getting",
 	"make", "made", "making", "take", "took", "need", "needs", "needed", "say", "said", "saying",
 	"someday", "maybe", "perhaps", "example", "sample", "naive",
+	"wait", "mean", "means", "meant", "left", "right", "back", "here", "there", "oops", "sorry",
 	// Temporal / frequency adverbs
 	"actually", "really", "already", "still", "ever", "never", "always", "today", "yesterday",
 	"tomorrow", "now", "again", "first", "second", "third", "last", "next", "previous",
+	"currently", "yet", "soon", "ago",
 	"thing", "things", "way", "ways", "lot", "lots",
 	// Continuation, flow & acknowledgment markers
 	"continue", "continues", "continued", "continuing",
@@ -1094,6 +1106,15 @@ const QUERY_STOPWORDS = new Set([
 	"working", "works", "worked", "doing",
 	"well", "better", "best", "worse", "worst",
 	"remember", "remind", "check",
+	// Conversational framing, review verbs & discourse fillers (prevents "review pi-memory", "topic occam", "because believe" false bigrams)
+	"review", "reviews", "reviewed", "reviewing", "audit", "audits", "audited", "auditing",
+	"topic", "topics", "believe", "believes", "believed", "focus", "focused", "focusing",
+	"help", "helps", "helped", "helping", "run", "runs", "running", "ran",
+	"whole", "side", "request", "requests", "opinion", "opinions", "honest", "honestly",
+	"personally", "pesonally", "critically", "independently", "independent", "indepedent", "inpependent",
+	"because", "given", "very", "much", "more", "most", "less", "least",
+	"try", "tried", "trying", "out", "live", "lives", "living", "hear", "heard",
+	"feel", "feels", "felt", "gut", "feeling", "idea", "ideas", "similar",
 ]);
 
 /**
@@ -1138,11 +1159,66 @@ export function isMetaTurn(prompt: string): boolean {
 }
 
 /**
+ * Extract high-salience structural technical anchors from a prompt before stripping markup:
+ * 1. Backticked spans (`pi-memory`, `skills/dbq/`, `eval-harness.mjs`)
+ * 2. Wiki-links (`[[database-choice]]`) and hashtags (`#decision`)
+ * 3. Hyphenated technical identifiers (`pi-lens`, `b0yu-li`)
+ */
+export function extractStructuralAnchors(prompt: string): string[] {
+	const anchors: string[] = [];
+
+	// 1. Backticked code spans
+	for (const m of prompt.matchAll(/`([^`\n]{2,48})`/g)) {
+		const raw = m[1].trim().replace(/^\/+|\/+$/g, "");
+		if (!raw || raw.includes(" ")) {
+			const cleanSpan = raw
+				.toLowerCase()
+				.replace(/[^a-z0-9\s#+-]/g, " ")
+				.split(/\s+/)
+				.filter((t) => t.length >= 3 && !QUERY_STOPWORDS.has(t))
+				.join(" ");
+			if (cleanSpan) anchors.push(cleanSpan);
+			continue;
+		}
+		// If it's a path like `skills/dbq/` or `harness/evals`, extract the leaf identifier
+		const leaf = raw.includes("/") ? raw.split("/").filter(Boolean).pop() || raw : raw;
+		const cleanedLeaf = leaf.replace(/\.(?:mjs|cjs|js|ts|tsx|md|json|sh)$/i, "").toLowerCase();
+		if (cleanedLeaf.length >= 3 && !QUERY_STOPWORDS.has(cleanedLeaf)) {
+			anchors.push(cleanedLeaf);
+		}
+	}
+
+	// 2. Wiki-links [[topic]] and #tags
+	for (const m of prompt.matchAll(/\[\[([a-zA-Z0-9_-]{2,48})\]\]/g)) {
+		anchors.push(m[1].toLowerCase());
+	}
+	for (const m of prompt.matchAll(/(?:^|\s)(#[a-zA-Z][a-zA-Z0-9_-]{2,32})\b/g)) {
+		anchors.push(m[1].toLowerCase());
+	}
+
+	// 3. Hyphenated technical identifiers (`pi-memory`, `pi-lens`, `eval-harness`)
+	for (const m of prompt.matchAll(/\b([a-zA-Z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)+)\b/g)) {
+		const id = m[1].toLowerCase();
+		if (id.length >= 4 && !QUERY_STOPWORDS.has(id)) {
+			anchors.push(id);
+		}
+	}
+
+	const seen = new Set<string>();
+	return anchors.filter((a) => {
+		if (!a || seen.has(a)) return false;
+		seen.add(a);
+		return true;
+	});
+}
+
+/**
  * Derive keyword-query candidates for conjunctive BM25 (qmd `search`):
  * every query term must appear in a document, so raw natural-language
  * prompts with function words reliably return zero hits (probed). Candidates
- * go from most-specific to most-generic: raw prompt → content words →
- * adjacent content-word pairs → long single tokens.
+ * go from most-specific to most-generic:
+ *   raw prompt → structural technical anchors → content words →
+ *   adjacent content-word pairs → long single tokens.
  *
  * If the prompt is a meta-turn or contains zero non-stopword content tokens,
  * returns an empty array to short-circuit retrieval and prevent false-positive leaks.
@@ -1150,18 +1226,32 @@ export function isMetaTurn(prompt: string): boolean {
 export function deriveQueryCandidates(prompt: string): string[] {
 	if (isMetaTurn(prompt)) return [];
 
+	const structuralAnchors = extractStructuralAnchors(prompt);
+
 	const tokens = prompt
 		.toLowerCase()
 		.replace(/[^a-z0-9\s#+-]/g, " ")
 		.split(/\s+/)
 		.filter((t) => t.length >= 3 && !QUERY_STOPWORDS.has(t));
 
-	if (tokens.length === 0) return [];
+	if (tokens.length === 0 && structuralAnchors.length === 0) return [];
 
 	const candidates: string[] = [prompt.trim()];
-	candidates.push(tokens.join(" "));
-	for (let i = 0; i < tokens.length - 1; i++) candidates.push(`${tokens[i]} ${tokens[i + 1]}`);
-	candidates.push(...tokens.filter((t) => t.length >= 6).slice(0, 4));
+
+	// Prioritize structural technical anchors (`pi-memory`, `pi-lens`, `dbq`) ahead of noisy conversational bigrams
+	if (structuralAnchors.length >= 2) {
+		candidates.push(structuralAnchors.slice(0, 3).join(" "));
+	}
+	for (const anchor of structuralAnchors.slice(0, 4)) {
+		candidates.push(anchor);
+	}
+
+	if (tokens.length > 0) {
+		candidates.push(tokens.join(" "));
+		for (let i = 0; i < tokens.length - 1; i++) candidates.push(`${tokens[i]} ${tokens[i + 1]}`);
+		candidates.push(...tokens.filter((t) => t.length >= 6).slice(0, 4));
+	}
+
 	const seen = new Set<string>();
 	return candidates.filter((c) => {
 		const key = c.toLowerCase();
@@ -1403,7 +1493,10 @@ export function scheduleQmdUpdate() {
 			"qmd",
 			["update", "-c", COLLECTION_NAME],
 			{ timeout: 30_000, encoding: "utf8" },
-			() => ensureQmdEmbed(),
+			() => {
+				scheduleQmdCleanup(500);
+				ensureQmdEmbed();
+			},
 		);
 	}, 500);
 }

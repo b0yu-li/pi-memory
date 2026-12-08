@@ -818,6 +818,17 @@ export interface TelemetryState {
 			hits: number;
 			durationMs: number;
 		}>;
+		dailyBuckets?: Record<
+			string,
+			{
+				turns: number;
+				hits: number;
+				misses: number;
+				timeouts: number;
+				totalDurationMs: number;
+				maxDurationMs: number;
+			}
+		>;
 	};
 	compactionHistory: Array<{
 		timestamp: string;
@@ -859,6 +870,7 @@ function initialTelemetryState(): TelemetryState {
 			totalDurationMs: 0,
 			avgDurationMs: 0,
 			recentSearches: [],
+			dailyBuckets: {},
 		},
 		compactionHistory: [],
 		searchStats: {
@@ -931,6 +943,31 @@ export function recordRetrievalTelemetry(entry: {
 		durationMs: entry.durationMs,
 	});
 	if (r.recentSearches.length > 50) r.recentSearches = r.recentSearches.slice(0, 50);
+
+	// Track per-day windowed retrieval buckets (retain last 45 days for multi-week trend audits)
+	const dayKey = todayStr();
+	if (!r.dailyBuckets || typeof r.dailyBuckets !== "object") r.dailyBuckets = {};
+	const bucket = r.dailyBuckets[dayKey] ?? {
+		turns: 0,
+		hits: 0,
+		misses: 0,
+		timeouts: 0,
+		totalDurationMs: 0,
+		maxDurationMs: 0,
+	};
+	bucket.turns++;
+	if (entry.timedOut) bucket.timeouts++;
+	if (entry.hits > 0) bucket.hits++;
+	else bucket.misses++;
+	bucket.totalDurationMs += entry.durationMs;
+	if (entry.durationMs > bucket.maxDurationMs) bucket.maxDurationMs = entry.durationMs;
+	r.dailyBuckets[dayKey] = bucket;
+	const sortedDays = Object.keys(r.dailyBuckets).sort();
+	if (sortedDays.length > 45) {
+		for (const staleDay of sortedDays.slice(0, sortedDays.length - 45)) {
+			delete r.dailyBuckets[staleDay];
+		}
+	}
 
 	writeTelemetryAtomic(state);
 }

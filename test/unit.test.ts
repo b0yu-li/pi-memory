@@ -627,6 +627,15 @@ describe("telemetry and metrics ledger", () => {
 		assert.equal(state.retrievalStats.misses, 1);
 		assert.equal(state.retrievalStats.avgDurationMs, Math.round((85 + 110) / 2));
 		assert.equal(state.retrievalStats.recentSearches.length, 2);
+		const buckets = state.retrievalStats.dailyBuckets ?? {};
+		const dayKeys = Object.keys(buckets);
+		assert.equal(dayKeys.length, 1);
+		const todayBucket = buckets[dayKeys[0]];
+		assert.equal(todayBucket.turns, 2);
+		assert.equal(todayBucket.hits, 1);
+		assert.equal(todayBucket.misses, 1);
+		assert.equal(todayBucket.totalDurationMs, 195);
+		assert.equal(todayBucket.maxDurationMs, 110);
 
 		fs.rmSync(root, { recursive: true, force: true });
 	});

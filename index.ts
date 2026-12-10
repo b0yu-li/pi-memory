@@ -2104,7 +2104,18 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// Progressive disclosure for retro/audit/maintenance tools (Pi >= 1.9.0):
+	// 0 Turn-0 direct prompt tokens; still discoverable via `api("memory_admin")` / `tool_search`.
+	const memoryAdminDisclosure = {
+		exposure: "deferred" as const,
+		namespace: {
+			name: "memory_admin",
+			description: "Memory audit, forget & restore maintenance tools (progressive disclosure)",
+		},
+	} as Record<string, unknown>;
+
 	pi.registerTool({
+		...memoryAdminDisclosure,
 		name: "memory_forget",
 		label: "Memory Forget",
 		description:
@@ -2167,6 +2178,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		...memoryAdminDisclosure,
 		name: "memory_restore",
 		label: "Memory Restore",
 		description: "Restore entries deleted by memory_forget using its recovery ID.",
@@ -2379,6 +2391,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		...memoryAdminDisclosure,
 		name: "memory_status",
 		label: "Memory Status",
 		description: "Show project binding, store inventory, qmd health, and telemetry metrics.",
